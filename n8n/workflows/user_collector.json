@@ -1,0 +1,252 @@
+{
+  "id": "labUserCollector01",
+  "name": "User Lab - Faker + Playwright + WordPress + PostHog -> CSV",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "n1",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n2",
+      "name": "Faker: Generate Users",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://faker-service:8000/users",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "n",
+              "value": "5"
+            },
+            {
+              "name": "locale",
+              "value": "vi_VN"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n3",
+      "name": "Playwright: Register & Browse",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://playwright-service:8000/run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ users: $json.users }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "n4",
+      "name": "Wait for PostHog ingest",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        0
+      ],
+      "webhookId": "5c1f7a52-2b6e-4c0e-9d3a-1a2b3c4d5e6f",
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "n5",
+      "name": "WordPress: List Users",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://wordpress/?rest_route=/lab/v1/users",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Lab-Token",
+              "value": "={{ $env.WP_LAB_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n6",
+      "name": "PostHog: List Persons",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.POSTHOG_API_HOST + '/api/projects/' + $env.POSTHOG_PROJECT_ID + '/persons/' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.POSTHOG_PERSONAL_API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n7",
+      "name": "Merge to CSV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fakerUsers = $('Faker: Generate Users').first().json.users || [];\nconst pwResults  = $('Playwright: Register & Browse').first().json.results || [];\nconst wpUsers    = $('WordPress: List Users').first().json.users || [];\nconst phPersons  = $input.first().json.results || [];   // rỗng nếu PostHog chưa cấu hình / lỗi\n\nconst lc = (v) => String(v || '').toLowerCase();\nconst pwMap = Object.fromEntries(pwResults.map(x => [lc(x.email), x]));\nconst wpMap = Object.fromEntries(wpUsers.map(x => [lc(x.email), x]));\nconst phMap = {};\nfor (const p of phPersons) {\n  const keys = [...(p.distinct_ids || []), p.properties && p.properties.email].filter(Boolean);\n  keys.forEach(k => { phMap[lc(k)] = p; });\n}\n\nconst esc = (v) => {\n  const s = (v === null || v === undefined) ? '' : String(v);\n  return /[\",\\n\\r]/.test(s) ? '\"' + s.replace(/\"/g, '\"\"') + '\"' : s;\n};\n\nconst collectedAt = new Date().toISOString();\nconst cols = [\n  'username','email','first_name','last_name','phone','city','job','birthdate',\n  'register_status','register_error','pageviews_sent','posthog_event_sent',\n  'wp_user_id','wp_registered','wp_role',\n  'posthog_person_id','posthog_created_at','posthog_distinct_ids','collected_at'\n];\n\nconst rows = fakerUsers.map(u => {\n  const k = lc(u.email);\n  const pw = pwMap[k] || {};\n  const wp = wpMap[k] || {};\n  const ph = phMap[k] || {};\n  return {\n    username: u.username, email: u.email, first_name: u.first_name, last_name: u.last_name,\n    phone: u.phone, city: u.city, job: u.job, birthdate: u.birthdate,\n    register_status: pw.register_status, register_error: pw.register_error,\n    pageviews_sent: pw.pageviews_sent, posthog_event_sent: pw.posthog_sent,\n    wp_user_id: wp.id, wp_registered: wp.registered, wp_role: wp.roles,\n    posthog_person_id: ph.uuid || ph.id, posthog_created_at: ph.created_at,\n    posthog_distinct_ids: (ph.distinct_ids || []).join('|'),\n    collected_at: collectedAt\n  };\n});\n\nconst csv = [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))].join('\\n');\n// BOM để Excel đọc đúng tiếng Việt\nconst bin = await this.helpers.prepareBinaryData(Buffer.from('\\ufeff' + csv, 'utf8'), 'users.csv', 'text/csv');\n\nreturn [{ json: { rows: rows.length, preview: rows.slice(0, 3) }, binary: { data: bin } }];"
+      }
+    },
+    {
+      "id": "n8",
+      "name": "Write CSV file",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1660,
+        0
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/data/output/users_{{ $now.format('yyyyMMdd_HHmmss') }}.csv",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Faker: Generate Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Faker: Generate Users": {
+      "main": [
+        [
+          {
+            "node": "Playwright: Register & Browse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Playwright: Register & Browse": {
+      "main": [
+        [
+          {
+            "node": "Wait for PostHog ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for PostHog ingest": {
+      "main": [
+        [
+          {
+            "node": "WordPress: List Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WordPress: List Users": {
+      "main": [
+        [
+          {
+            "node": "PostHog: List Persons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PostHog: List Persons": {
+      "main": [
+        [
+          {
+            "node": "Merge to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge to CSV": {
+      "main": [
+        [
+          {
+            "node": "Write CSV file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
