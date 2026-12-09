@@ -109,11 +109,9 @@ services:
     restart: unless-stopped
     init: true
     ipc: host                 # Chromium cần shared memory đủ lớn
-    depends_on:
-      - wordpress
     environment:
-      WP_INTERNAL_URL: http://wordpress
-      WP_PUBLIC_URL: http://localhost:8080
+      # Website mục tiêu (apple-shop trên Vercel). Chạy thử cục bộ: http://host.docker.internal:3000
+      SHOP_URL: ${SHOP_URL:-https://apple-shop-cyan.vercel.app}
       POSTHOG_PROJECT_API_KEY: ${POSTHOG_PROJECT_API_KEY:-}
       POSTHOG_INGEST_HOST: ${POSTHOG_INGEST_HOST:-https://us.i.posthog.com}
     extra_hosts:
